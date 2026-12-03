@@ -18,25 +18,40 @@ def criar_tabela():
             descricao TEXT NOT NULL,
             valor REAL NOT NULL,
             tipo TEXT NOT NULL,
-            categoria TEXT NOT NULL
+            categoria TEXT NOT NULL,
+            data TEXT
         )
+    """)
+
+    # Migração: bancos criados antes da coluna "data" ganham a coluna,
+    # e os registros antigos recebem a data de hoje.
+    cursor.execute("PRAGMA table_info(movimentacoes)")
+    colunas = [linha[1] for linha in cursor.fetchall()]
+
+    if "data" not in colunas:
+        cursor.execute("ALTER TABLE movimentacoes ADD COLUMN data TEXT")
+
+    cursor.execute("""
+        UPDATE movimentacoes
+        SET data = date('now', 'localtime')
+        WHERE data IS NULL
     """)
 
     conexao.commit()
     conexao.close()
 
 
-def inserir_movimentacao(descricao, valor, tipo, categoria):
-    """Salva uma movimentação e devolve o id gerado."""
+def inserir_movimentacao(descricao, valor, tipo, categoria, data):
+    """Salva uma movimentação (data em AAAA-MM-DD) e devolve o id gerado."""
     conexao = conectar()
     cursor = conexao.cursor()
 
     cursor.execute(
         """
-        INSERT INTO movimentacoes (descricao, valor, tipo, categoria)
-        VALUES (?, ?, ?, ?)
+        INSERT INTO movimentacoes (descricao, valor, tipo, categoria, data)
+        VALUES (?, ?, ?, ?, ?)
         """,
-        (descricao, valor, tipo, categoria)
+        (descricao, valor, tipo, categoria, data)
     )
 
     novo_id = cursor.lastrowid
@@ -47,17 +62,49 @@ def inserir_movimentacao(descricao, valor, tipo, categoria):
     return novo_id
 
 
-def listar_movimentacoes():
-    """Devolve todas as movimentações como (id, descricao, valor, tipo, categoria)."""
+def listar_movimentacoes(
+    tipo=None,
+    categoria=None,
+    data_inicial=None,
+    data_final=None
+):
+    """
+    Devolve as movimentações como (id, descricao, valor, tipo, categoria, data).
+    Todos os filtros são opcionais; datas no formato AAAA-MM-DD.
+    """
+    consulta = """
+        SELECT id, descricao, valor, tipo, categoria, data
+        FROM movimentacoes
+    """
+
+    condicoes = []
+    parametros = []
+
+    if tipo:
+        condicoes.append("tipo = ?")
+        parametros.append(tipo)
+
+    if categoria:
+        condicoes.append("categoria = ?")
+        parametros.append(categoria)
+
+    if data_inicial:
+        condicoes.append("data >= ?")
+        parametros.append(data_inicial)
+
+    if data_final:
+        condicoes.append("data <= ?")
+        parametros.append(data_final)
+
+    if condicoes:
+        consulta += " WHERE " + " AND ".join(condicoes)
+
+    consulta += " ORDER BY data, id"
+
     conexao = conectar()
     cursor = conexao.cursor()
 
-    cursor.execute("""
-        SELECT id, descricao, valor, tipo, categoria
-        FROM movimentacoes
-        ORDER BY id
-    """)
-
+    cursor.execute(consulta, parametros)
     linhas = cursor.fetchall()
 
     conexao.close()
@@ -65,7 +112,7 @@ def listar_movimentacoes():
     return linhas
 
 
-def atualizar_movimentacao(id_mov, descricao, valor, tipo, categoria):
+def atualizar_movimentacao(id_mov, descricao, valor, tipo, categoria, data):
     """Altera os dados de uma movimentação existente."""
     conexao = conectar()
     cursor = conexao.cursor()
@@ -73,10 +120,10 @@ def atualizar_movimentacao(id_mov, descricao, valor, tipo, categoria):
     cursor.execute(
         """
         UPDATE movimentacoes
-        SET descricao = ?, valor = ?, tipo = ?, categoria = ?
+        SET descricao = ?, valor = ?, tipo = ?, categoria = ?, data = ?
         WHERE id = ?
         """,
-        (descricao, valor, tipo, categoria, id_mov)
+        (descricao, valor, tipo, categoria, data, id_mov)
     )
 
     conexao.commit()

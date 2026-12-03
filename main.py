@@ -1,4 +1,6 @@
+import math
 import tkinter as tk
+from datetime import datetime
 from tkinter import ttk, messagebox
 
 from database.db import (
@@ -15,7 +17,7 @@ criar_tabela()
 janela = tk.Tk()
 
 janela.title("Personal Finance Manager")
-janela.geometry("1000x780")
+janela.geometry("1000x860")
 janela.configure(bg="#F4F6F8")
 
 
@@ -30,6 +32,12 @@ CATEGORIAS = [
 
 TIPOS = ["Receita", "Despesa"]
 
+FILTRO_TODOS_TIPOS = "Todos"
+FILTRO_TODAS_CATEGORIAS = "Todas"
+
+LIMITE_DESCRICAO = 60
+LIMITE_VALOR = 999_999_999.99
+
 total_receitas = 0
 total_despesas = 0
 
@@ -38,13 +46,48 @@ def formatar_valor(valor):
     return f"R$ {valor:.2f}".replace(".", ",")
 
 
-def validar_campos(descricao, valor_digitado, parent=None):
-    """Valida descrição e valor. Devolve o valor (float) ou None se inválido."""
+def hoje_br():
+    return datetime.now().strftime("%d/%m/%Y")
 
-    if not descricao.strip() or not valor_digitado.strip():
+
+def iso_para_br(data_iso):
+    """AAAA-MM-DD -> dd/mm/aaaa"""
+    try:
+        return datetime.strptime(data_iso, "%Y-%m-%d").strftime("%d/%m/%Y")
+
+    except (ValueError, TypeError):
+        return data_iso or ""
+
+
+def br_para_iso(data_br):
+    """dd/mm/aaaa -> AAAA-MM-DD (devolve None se for inválida)"""
+    try:
+        return datetime.strptime(data_br.strip(), "%d/%m/%Y").strftime("%Y-%m-%d")
+
+    except ValueError:
+        return None
+
+
+def validar_campos(descricao, valor_digitado, data_digitada, parent=None):
+    """
+    Valida descrição, valor e data.
+    Devolve (valor, data_iso) ou None se algo estiver inválido.
+    """
+
+    descricao = descricao.strip()
+
+    if not descricao or not valor_digitado.strip():
         messagebox.showwarning(
             "Atenção",
             "Preencha a descrição e o valor.",
+            parent=parent
+        )
+        return None
+
+    if len(descricao) > LIMITE_DESCRICAO:
+        messagebox.showwarning(
+            "Atenção",
+            f"A descrição pode ter no máximo {LIMITE_DESCRICAO} caracteres.",
             parent=parent
         )
         return None
@@ -60,6 +103,14 @@ def validar_campos(descricao, valor_digitado, parent=None):
         )
         return None
 
+    if not math.isfinite(valor):
+        messagebox.showerror(
+            "Erro",
+            "Digite um valor numérico válido.",
+            parent=parent
+        )
+        return None
+
     if valor <= 0:
         messagebox.showwarning(
             "Atenção",
@@ -68,7 +119,25 @@ def validar_campos(descricao, valor_digitado, parent=None):
         )
         return None
 
-    return valor
+    if valor > LIMITE_VALOR:
+        messagebox.showwarning(
+            "Atenção",
+            "O valor informado é grande demais.",
+            parent=parent
+        )
+        return None
+
+    data_iso = br_para_iso(data_digitada)
+
+    if data_iso is None:
+        messagebox.showerror(
+            "Erro",
+            "Digite uma data válida no formato dd/mm/aaaa.",
+            parent=parent
+        )
+        return None
+
+    return round(valor, 2), data_iso
 
 
 titulo = tk.Label(
@@ -194,7 +263,18 @@ opcao_categoria = ttk.Combobox(
     width=15
 )
 
-opcao_categoria.grid(row=1, column=3, pady=5)
+opcao_categoria.grid(row=1, column=3, padx=(0, 15), pady=5)
+
+
+tk.Label(
+    formulario,
+    text="Data (dd/mm/aaaa)",
+    bg="#F4F6F8"
+).grid(row=0, column=4, sticky="w")
+
+campo_data = tk.Entry(formulario, width=14)
+campo_data.insert(0, hoje_br())
+campo_data.grid(row=1, column=4, pady=5)
 
 
 def atualizar_dashboard():
@@ -206,17 +286,74 @@ def atualizar_dashboard():
     valor_despesas.config(text=formatar_valor(total_despesas))
 
 
+def obter_filtros():
+    """
+    Lê os campos de filtro e devolve um dicionário pronto para
+    listar_movimentacoes(). Devolve None se alguma data for inválida.
+    """
+
+    tipo = filtro_tipo.get()
+    categoria = filtro_categoria.get()
+
+    texto_de = filtro_de.get().strip()
+    texto_ate = filtro_ate.get().strip()
+
+    data_inicial = None
+    data_final = None
+
+    if texto_de:
+        data_inicial = br_para_iso(texto_de)
+
+        if data_inicial is None:
+            messagebox.showerror(
+                "Filtro inválido",
+                "A data inicial deve estar no formato dd/mm/aaaa."
+            )
+            return None
+
+    if texto_ate:
+        data_final = br_para_iso(texto_ate)
+
+        if data_final is None:
+            messagebox.showerror(
+                "Filtro inválido",
+                "A data final deve estar no formato dd/mm/aaaa."
+            )
+            return None
+
+    if data_inicial and data_final and data_inicial > data_final:
+        messagebox.showwarning(
+            "Filtro inválido",
+            "A data inicial não pode ser depois da data final."
+        )
+        return None
+
+    return {
+        "tipo": None if tipo == FILTRO_TODOS_TIPOS else tipo,
+        "categoria": None if categoria == FILTRO_TODAS_CATEGORIAS else categoria,
+        "data_inicial": data_inicial,
+        "data_final": data_final
+    }
+
+
 def carregar_movimentacoes():
-    """Lê o banco, refaz a tabela e recalcula os totais do dashboard."""
+    """Lê o banco aplicando os filtros e refaz a tabela e o dashboard."""
 
     global total_receitas, total_despesas
+
+    filtros = obter_filtros()
+
+    if filtros is None:
+        return
 
     total_receitas = 0
     total_despesas = 0
 
     tabela.delete(*tabela.get_children())
 
-    for id_mov, descricao, valor, tipo, categoria in listar_movimentacoes():
+    linhas = listar_movimentacoes(**filtros)
+
+    for id_mov, descricao, valor, tipo, categoria, data in linhas:
 
         if tipo == "Receita":
             total_receitas += valor
@@ -229,6 +366,7 @@ def carregar_movimentacoes():
             "end",
             iid=str(id_mov),
             values=(
+                iso_para_br(data),
                 descricao,
                 formatar_valor(valor),
                 tipo,
@@ -238,6 +376,13 @@ def carregar_movimentacoes():
 
     atualizar_dashboard()
 
+    texto = f"Histórico de movimentações ({len(linhas)})"
+
+    if any(filtros.values()):
+        texto += "  •  filtro ativo"
+
+    titulo_historico.config(text=texto)
+
 
 def adicionar_movimentacao():
 
@@ -245,13 +390,19 @@ def adicionar_movimentacao():
     tipo = tipo_selecionado.get()
     categoria = categoria_selecionada.get()
 
-    valor = validar_campos(descricao, campo_valor.get())
+    resultado = validar_campos(
+        descricao,
+        campo_valor.get(),
+        campo_data.get()
+    )
 
-    if valor is None:
+    if resultado is None:
         return
 
+    valor, data_iso = resultado
+
     try:
-        inserir_movimentacao(descricao, valor, tipo, categoria)
+        inserir_movimentacao(descricao, valor, tipo, categoria, data_iso)
 
     except Exception as erro:
         messagebox.showerror(
@@ -288,7 +439,7 @@ def excluir_selecionada():
     if id_mov is None:
         return
 
-    descricao = tabela.item(str(id_mov), "values")[0]
+    descricao = str(tabela.item(str(id_mov), "values")[1])
 
     confirmou = messagebox.askyesno(
         "Excluir movimentação",
@@ -318,8 +469,8 @@ def editar_selecionada(evento=None):
     if id_mov is None:
         return
 
-    descricao_atual, valor_atual, tipo_atual, categoria_atual = (
-        tabela.item(str(id_mov), "values")
+    data_atual, descricao_atual, valor_atual, tipo_atual, categoria_atual = (
+        str(item) for item in tabela.item(str(id_mov), "values")
     )
 
     # "R$ 12,50" -> "12,50"
@@ -327,7 +478,7 @@ def editar_selecionada(evento=None):
 
     dialogo = tk.Toplevel(janela)
     dialogo.title("Editar movimentação")
-    dialogo.geometry("360x340")
+    dialogo.geometry("360x420")
     dialogo.configure(bg="#F4F6F8")
     dialogo.resizable(False, False)
     dialogo.transient(janela)
@@ -364,18 +515,26 @@ def editar_selecionada(evento=None):
     edicao_categoria.set(categoria_atual)
     edicao_categoria.pack(fill="x", pady=(0, 10))
 
+    tk.Label(corpo, text="Data (dd/mm/aaaa)", bg="#F4F6F8").pack(anchor="w")
+    edicao_data = tk.Entry(corpo)
+    edicao_data.insert(0, data_atual)
+    edicao_data.pack(fill="x", pady=(0, 10))
+
     def salvar_edicao():
 
         descricao = edicao_descricao.get().strip()
 
-        valor = validar_campos(
+        resultado = validar_campos(
             descricao,
             edicao_valor.get(),
+            edicao_data.get(),
             parent=dialogo
         )
 
-        if valor is None:
+        if resultado is None:
             return
+
+        valor, data_iso = resultado
 
         try:
             atualizar_movimentacao(
@@ -383,7 +542,8 @@ def editar_selecionada(evento=None):
                 descricao,
                 valor,
                 edicao_tipo.get(),
-                edicao_categoria.get()
+                edicao_categoria.get(),
+                data_iso
             )
 
         except Exception as erro:
@@ -442,6 +602,115 @@ botao_adicionar = tk.Button(
 botao_adicionar.pack(pady=15)
 
 
+titulo_filtros = tk.Label(
+    janela,
+    text="Filtros",
+    font=("Arial", 16, "bold"),
+    bg="#F4F6F8",
+    fg="#222222"
+)
+
+titulo_filtros.pack(anchor="w", padx=50, pady=(5, 10))
+
+
+area_filtros = tk.Frame(janela, bg="#F4F6F8")
+area_filtros.pack(padx=50, fill="x")
+
+
+tk.Label(
+    area_filtros,
+    text="Tipo",
+    bg="#F4F6F8"
+).grid(row=0, column=0, sticky="w")
+
+filtro_tipo = tk.StringVar(value=FILTRO_TODOS_TIPOS)
+
+ttk.Combobox(
+    area_filtros,
+    textvariable=filtro_tipo,
+    values=[FILTRO_TODOS_TIPOS] + TIPOS,
+    state="readonly",
+    width=12
+).grid(row=1, column=0, padx=(0, 15), pady=5)
+
+
+tk.Label(
+    area_filtros,
+    text="Categoria",
+    bg="#F4F6F8"
+).grid(row=0, column=1, sticky="w")
+
+filtro_categoria = tk.StringVar(value=FILTRO_TODAS_CATEGORIAS)
+
+ttk.Combobox(
+    area_filtros,
+    textvariable=filtro_categoria,
+    values=[FILTRO_TODAS_CATEGORIAS] + CATEGORIAS,
+    state="readonly",
+    width=15
+).grid(row=1, column=1, padx=(0, 15), pady=5)
+
+
+tk.Label(
+    area_filtros,
+    text="De (dd/mm/aaaa)",
+    bg="#F4F6F8"
+).grid(row=0, column=2, sticky="w")
+
+filtro_de = tk.Entry(area_filtros, width=14)
+filtro_de.grid(row=1, column=2, padx=(0, 15), pady=5)
+
+
+tk.Label(
+    area_filtros,
+    text="Até (dd/mm/aaaa)",
+    bg="#F4F6F8"
+).grid(row=0, column=3, sticky="w")
+
+filtro_ate = tk.Entry(area_filtros, width=14)
+filtro_ate.grid(row=1, column=3, padx=(0, 15), pady=5)
+
+
+def limpar_filtros():
+
+    filtro_tipo.set(FILTRO_TODOS_TIPOS)
+    filtro_categoria.set(FILTRO_TODAS_CATEGORIAS)
+
+    filtro_de.delete(0, tk.END)
+    filtro_ate.delete(0, tk.END)
+
+    carregar_movimentacoes()
+
+
+botao_filtrar = tk.Button(
+    area_filtros,
+    text="Aplicar filtros",
+    command=carregar_movimentacoes,
+    bg="#2563EB",
+    fg="white",
+    font=("Arial", 10, "bold"),
+    relief="flat",
+    padx=12,
+    pady=4
+)
+
+botao_filtrar.grid(row=1, column=4, padx=(0, 8))
+
+botao_limpar = tk.Button(
+    area_filtros,
+    text="Limpar",
+    command=limpar_filtros,
+    bg="#E5E7EB",
+    fg="#222222",
+    font=("Arial", 10),
+    relief="flat",
+    padx=12,
+    pady=4
+)
+
+botao_limpar.grid(row=1, column=5)
+
+
 titulo_historico = tk.Label(
     janela,
     text="Histórico de movimentações",
@@ -455,21 +724,23 @@ titulo_historico.pack(anchor="w", padx=50, pady=(15, 10))
 
 tabela = ttk.Treeview(
     janela,
-    columns=("descricao", "valor", "tipo", "categoria"),
+    columns=("data", "descricao", "valor", "tipo", "categoria"),
     show="headings",
-    height=10,
+    height=8,
     selectmode="browse"
 )
 
+tabela.heading("data", text="Data")
 tabela.heading("descricao", text="Descrição")
 tabela.heading("valor", text="Valor")
 tabela.heading("tipo", text="Tipo")
 tabela.heading("categoria", text="Categoria")
 
-tabela.column("descricao", width=300)
-tabela.column("valor", width=150)
-tabela.column("tipo", width=150)
-tabela.column("categoria", width=200)
+tabela.column("data", width=110)
+tabela.column("descricao", width=280)
+tabela.column("valor", width=130)
+tabela.column("tipo", width=120)
+tabela.column("categoria", width=160)
 
 tabela.pack(padx=50, fill="x")
 
@@ -510,7 +781,14 @@ botao_excluir.pack(side="left", padx=8)
 
 
 def abrir_graficos():
-    abrir_janela_graficos(janela, listar_movimentacoes())
+    """Abre os gráficos respeitando os filtros que estão aplicados."""
+
+    filtros = obter_filtros()
+
+    if filtros is None:
+        return
+
+    abrir_janela_graficos(janela, listar_movimentacoes(**filtros))
 
 
 botao_graficos = tk.Button(

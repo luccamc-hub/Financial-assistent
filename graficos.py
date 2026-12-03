@@ -23,13 +23,13 @@ def formatar_real(valor):
 
 
 def calcular_dados(movimentacoes):
-    """Recebe linhas (id, descricao, valor, tipo, categoria) e devolve os totais."""
+    """Recebe linhas (id, descricao, valor, tipo, categoria, data) e devolve os totais."""
 
     total_receitas = 0
     total_despesas = 0
     despesas_por_categoria = {}
 
-    for _, _, valor, tipo, categoria in movimentacoes:
+    for _, _, valor, tipo, categoria, _ in movimentacoes:
 
         if tipo == "Receita":
             total_receitas += valor
@@ -106,7 +106,8 @@ def abrir_janela_graficos(janela, movimentacoes):
     if not movimentacoes:
         messagebox.showinfo(
             "Sem dados",
-            "Cadastre pelo menos uma movimentação para ver os gráficos."
+            "Não há movimentações para exibir. "
+            "Cadastre uma movimentação ou revise os filtros aplicados."
         )
         return
 
